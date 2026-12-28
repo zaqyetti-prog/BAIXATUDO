@@ -1,0 +1,426 @@
+import html, json, os, queue, re, shutil, subprocess, sys, tempfile, threading
+import tkinter as tk
+from tkinter import filedialog
+import customtkinter as ctk
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
+
+BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+os.environ["PATH"] = BASE + os.pathsep + os.environ.get("PATH", "")
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# modo interno usado para baixar imagens
+if len(sys.argv) > 1 and sys.argv[1] == "--gallery":
+    import gallery_dl
+    sys.argv = ["gallery-dl"] + sys.argv[2:]
+    sys.exit(gallery_dl.main())
+
+import yt_dlp
+import versao
+
+FORMATOS = {"Video": ["MP4", "MKV", "WEBM"],
+            "Musica": ["MP3", "M4A", "WAV"],
+            "Imagem": ["Original", "JPG", "PNG"]}
+QUALIDADES = {"Video": ["Superior (maxima)", "4K (2160p)", "2K (1440p)", "Alta (1080p)", "Media (720p)", "Baixa (480p)"],
+              "Musica": ["Superior (320 kbps)", "Alta (192 kbps)", "Media (128 kbps)"],
+              "Imagem": ["Original"]}
+msgs = queue.Queue()
+
+def log(texto):
+    msgs.put(("log", texto))
+
+class Logger:
+    def debug(self, m): pass
+    def info(self, m): pass
+    def warning(self, m): pass
+    def error(self, m): log(m)
+
+def progresso(d):
+    if d["status"] == "downloading":
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        if total:
+            msgs.put(("bar", d["downloaded_bytes"] * 100 / total))
+    elif d["status"] == "finished":
+        log("Convertendo...")
+
+def busca_spotify(url):
+    """O Spotify e protegido: pegamos so o nome e procuramos no YouTube."""
+    if "/track/" not in url:
+        raise ValueError("No Spotify, use o link de UMA musica (nao playlist ou album).")
+    nome, artista = "", ""
+    try:
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Twitterbot/1.0)"})
+        pagina = urlopen(req, timeout=20).read().decode("utf-8", "ignore")
+        t = re.search(r'property="og:title" content="([^"]*)"', pagina)
+        a = re.search(r'property="og:description" content="([^"]*)"', pagina)
+        nome = html.unescape(t.group(1)) if t else ""
+        artista = html.unescape(a.group(1)).split("\u00b7")[0].strip() if a else ""
+    except Exception:
+        pass
+    if not nome:
+        api = "https://open.spotify.com/oembed?url=" + quote(url, safe="")
+        nome = json.load(urlopen(api, timeout=20))["title"]
+    log(f"Procurando no YouTube: {artista} {nome}".strip())
+    return f"ytsearch1:{artista} {nome}"
+
+def baixar_midia(url, tipo, formato, qualidade, pasta, firefox, trecho=None):
+    opts = {"outtmpl": os.path.join(pasta, "%(title).150B [%(id)s].%(ext)s"),
+            "noplaylist": True, "logger": Logger(), "progress_hooks": [progresso],
+            "ffmpeg_location": BASE if os.path.exists(os.path.join(BASE, "ffmpeg.exe")) else None}
+    if trecho:
+        opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [trecho])
+        opts["force_keyframes_at_cuts"] = True
+        opts["outtmpl"] = os.path.join(pasta, f"%(title).150B [%(id)s] corte {trecho[0]}-{trecho[1]}s.%(ext)s")
+        log("Baixando o trecho, aguarde...")
+    if tipo == "Musica":
+        opts["outtmpl"] = opts["outtmpl"].replace(".%(ext)s", " audio.%(ext)s")
+    if firefox:
+        opts["cookiesfrombrowser"] = ("firefox",)
+    if tipo == "Musica":
+        kbps = re.search(r"\d+", qualidade).group()
+        opts["format"] = "bestaudio/best"
+        opts["postprocessors"] = [{"key": "FFmpegExtractAudio",
+                                   "preferredcodec": formato.lower(),
+                                   "preferredquality": kbps}]
+    else:
+        altura = re.search(r"(\d+)p", qualidade)
+        res = f"res:{altura.group(1)}" if altura else "res"
+        ext = formato.lower()
+        if ext == "webm":
+            opts["format"] = "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]"
+            opts["format_sort"] = [res]
+        else:
+            opts["format"] = "bv*+ba/b"
+            opts["format_sort"] = [res, "vcodec:h264", "acodec:aac"]
+            opts["merge_output_format"] = ext
+            opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": ext}]
+    with yt_dlp.YoutubeDL(opts) as y:
+        if y.download([url]) != 0:
+            raise RuntimeError("Falha no download.")
+
+def baixar_imagem(url, formato, pasta, firefox):
+    with tempfile.TemporaryDirectory() as tmp:
+        eu = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+        cmd = eu + ["--gallery", "-D", tmp, "--filter", "extension not in ('mp4','webm')"]
+        if firefox:
+            cmd += ["--cookies-from-browser", "firefox"]
+        r = subprocess.run(cmd + [url], capture_output=True, text=True, errors="ignore", creationflags=NOWIN)
+        arquivos = os.listdir(tmp)
+        if not arquivos:
+            raise RuntimeError("Nenhuma imagem baixada. " + (r.stderr or "")[-300:])
+        for nome in arquivos:
+            origem = os.path.join(tmp, nome)
+            base, ext = os.path.splitext(nome)
+            novo = ext if formato == "Original" else "." + formato.lower()
+            destino = os.path.join(pasta, base + novo)
+            if novo.lower() == ext.lower():
+                shutil.copy(origem, destino)
+            else:
+                subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", origem, destino],
+                               check=True, capture_output=True, creationflags=NOWIN)
+        log(f"{len(arquivos)} imagem(ns) salva(s).")
+
+def trabalhar(url, tipo, formato, qualidade, pasta, firefox, trecho=None):
+    try:
+        if "spotify.com" in url:
+            if tipo != "Musica":
+                raise ValueError("Para Spotify, escolha o tipo Musica.")
+            url = busca_spotify(url)
+        if tipo == "Imagem":
+            baixar_imagem(url, formato, pasta, firefox)
+        else:
+            baixar_midia(url, tipo, formato, qualidade, pasta, firefox, trecho)
+        msgs.put(("bar", 100))
+        log("Concluido!")
+    except Exception as e:
+        log(f"Erro: {e}")
+    msgs.put(("fim", None))
+
+ctk.set_appearance_mode("dark")
+FUNDO, ROXO, TEXTO, SUAVE = "#241d4d", "#743ee4", "#ffffff", "#bdb6e3"
+CARTAO, CAMPO, BOTAO2, HOVER = "#32286b", "#261f55", "#453894", "#5c30bd"
+root = ctk.CTk(fg_color=FUNDO)
+root.title("BaixaTudo")
+root.geometry("640x700")
+root.minsize(600, 700)
+FONTE = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+F = ctk.CTkFont(FONTE, 13)
+FB = ctk.CTkFont(FONTE, 15, "bold")
+
+url = tk.StringVar()
+tipo = tk.StringVar(value="Video")
+formato = tk.StringVar()
+qualidade = tk.StringVar()
+pasta = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Downloads"))
+firefox = tk.BooleanVar()
+
+def cartao():
+    c = ctk.CTkFrame(root, fg_color=CARTAO, corner_radius=20)
+    c.pack(fill="x", padx=24, pady=(0, 12))
+    c.columnconfigure(1, weight=1)
+    return c
+
+def botao_cinza(pai, texto, comando):
+    return ctk.CTkButton(pai, text=texto, command=comando, width=90, height=34, corner_radius=10,
+                         font=F, fg_color=BOTAO2, hover_color=HOVER, text_color=TEXTO)
+
+def campo(pai, var, dica=None):
+    e = ctk.CTkEntry(pai, height=34, corner_radius=10, border_width=1, border_color="#54489f",
+                     fg_color=CAMPO, text_color=TEXTO, font=F)
+    e.configure(textvariable=var)
+    return e
+
+def rotulo(pai, texto, linha):
+    ctk.CTkLabel(pai, text=texto, font=F, text_color=SUAVE).grid(row=linha, column=0, sticky="w", padx=16, pady=10)
+
+def lista(pai, var):
+    return ctk.CTkOptionMenu(pai, variable=var, height=34, corner_radius=10, font=F, dropdown_font=F,
+                             fg_color=CAMPO, button_color=BOTAO2, button_hover_color=HOVER,
+                             text_color=TEXTO)
+
+def colar():
+    try:
+        url.set(root.clipboard_get().strip())
+    except tk.TclError:
+        pass
+
+ctk.CTkLabel(root, text="  VIDEOS, MUSICAS E IMAGENS  ", font=ctk.CTkFont(FONTE, 11, "bold"), fg_color=ROXO,
+             corner_radius=13, height=26, text_color=TEXTO).pack(anchor="w", padx=26, pady=(18, 4))
+ctk.CTkLabel(root, text="BaixaTudo", font=ctk.CTkFont(FONTE, 34, "bold"), text_color=TEXTO).pack(anchor="w", padx=26)
+ctk.CTkLabel(root, text="Cole o link e escolha o formato", font=F, text_color=SUAVE).pack(anchor="w", padx=26, pady=(0, 10))
+
+c = cartao()
+rotulo(c, "Link", 0)
+campo(c, url).grid(row=0, column=1, sticky="ew")
+botao_cinza(c, "Colar", colar).grid(row=0, column=2, padx=12)
+
+def atualizar(*_):
+    cb_formato.configure(values=FORMATOS[tipo.get()])
+    cb_qual.configure(values=QUALIDADES[tipo.get()])
+    formato.set(FORMATOS[tipo.get()][0])
+    qualidade.set(QUALIDADES[tipo.get()][0])
+
+c = cartao()
+ctk.CTkSegmentedButton(c, values=list(FORMATOS), variable=tipo, command=atualizar, height=34,
+                       corner_radius=10, font=F, fg_color=CAMPO, unselected_color=CAMPO,
+                       unselected_hover_color=BOTAO2, selected_color=ROXO,
+                       selected_hover_color=HOVER, text_color=TEXTO).grid(
+                       row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(14, 4))
+rotulo(c, "Formato", 1)
+cb_formato = lista(c, formato)
+cb_formato.grid(row=1, column=1, sticky="ew", padx=(0, 16))
+rotulo(c, "Qualidade", 2)
+cb_qual = lista(c, qualidade)
+cb_qual.grid(row=2, column=1, sticky="ew", padx=(0, 16))
+atualizar()
+
+c = cartao()
+rotulo(c, "Salvar em", 0)
+campo(c, pasta).grid(row=0, column=1, sticky="ew")
+botao_cinza(c, "Escolher", lambda: pasta.set(filedialog.askdirectory() or pasta.get())).grid(row=0, column=2, padx=12)
+ctk.CTkCheckBox(c, text="Usar meu login do Firefox (ajuda no Instagram)", variable=firefox, font=F,
+                text_color=SUAVE, checkbox_width=18, checkbox_height=18, corner_radius=5,
+                fg_color=ROXO).grid(row=1, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 12))
+
+def tempo(s):
+    h, resto = divmod(int(s), 3600)
+    m, s = divmod(resto, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+def ler_duracao(dados):
+    """Descobre a duracao antes de abrir a janela de corte (roda em segundo plano)."""
+    url_, firefox_ = dados[0], dados[5]
+    try:
+        if "spotify.com" in url_:
+            if dados[1] != "Musica":
+                raise ValueError("Para Spotify, escolha o tipo Musica.")
+            url_ = busca_spotify(url_)
+        opts = {"noplaylist": True, "logger": Logger()}
+        if firefox_:
+            opts["cookiesfrombrowser"] = ("firefox",)
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url_, download=False)
+        if info.get("entries") is not None:
+            info = list(info["entries"])[0]
+            if url_.startswith("ytsearch"):
+                url_ = info["webpage_url"]
+        duracao = info.get("duration")
+        if not duracao and info.get("url"):
+            r = subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-i", info["url"]], capture_output=True,
+                               text=True, errors="ignore", timeout=60, creationflags=NOWIN)
+            t = re.search(r"Duration: (\d+):(\d+):(\d+)", r.stderr)
+            if t:
+                h, m, s = map(int, t.groups())
+                duracao = h * 3600 + m * 60 + s
+        msgs.put(("corte", ((url_,) + dados[1:], int(duracao or 0), info.get("title", ""))))
+    except Exception as e:
+        log(f"Erro: {e}")
+        msgs.put(("fim", None))
+
+def baixar_com(trecho, dados):
+    botao.configure(state="disabled")
+    barra.set(0)
+    threading.Thread(target=trabalhar, daemon=True, args=dados + (trecho,)).start()
+
+def janela_corte(dados, duracao, titulo):
+    j = ctk.CTkToplevel(root, fg_color=FUNDO)
+    j.title("Cortar")
+    j.geometry("480x320")
+    j.resizable(False, False)
+    j.transient(root)
+    ctk.CTkLabel(j, text="Escolha o trecho", font=FB, text_color=TEXTO).pack(pady=(16, 0))
+    ctk.CTkLabel(j, text=titulo[:55], font=F, text_color=SUAVE).pack()
+    k = ctk.ScalingTracker.get_widget_scaling(j)
+    larg, alt, margem = 420 * k, 50 * k, 16 * k
+    tela = tk.Canvas(j, width=larg, height=alt, bg=FUNDO, highlightthickness=0, cursor="hand2")
+    tela.pack(pady=4)
+    val = [0, duracao]
+    ativo = [0]
+
+    linha_ = ctk.CTkFrame(j, fg_color="transparent")
+    linha_.pack(fill="x", padx=30)
+    textos = []
+
+    def x_de(s):
+        return margem + (larg - 2 * margem) * s / duracao
+
+    def desenhar():
+        tela.delete("all")
+        meio = alt / 2
+        tela.create_line(margem, meio, larg - margem, meio, width=8 * k, fill=CARTAO, capstyle="round")
+        tela.create_line(x_de(val[0]), meio, x_de(val[1]), meio, width=8 * k, fill=ROXO)
+        for s in val:
+            r = 12 * k
+            tela.create_oval(x_de(s) - r, meio - r, x_de(s) + r, meio + r, fill=TEXTO, outline=ROXO, width=4 * k)
+        for i in (0, 1):
+            textos[i].configure(text=tempo(val[i]))
+        total.configure(text=f"Trecho: {tempo(val[1] - val[0])} de {tempo(duracao)}")
+
+    def definir(i, s):
+        val[i] = max(0, min(s, val[1] - 1)) if i == 0 else min(duracao, max(s, val[0] + 1))
+        desenhar()
+
+    def mover(ev):
+        definir(ativo[0], round((ev.x - margem) / (larg - 2 * margem) * duracao))
+
+    def pegar(ev):
+        ativo[0] = min((0, 1), key=lambda i: abs(ev.x - x_de(val[i])))
+        mover(ev)
+
+    tela.bind("<Button-1>", pegar)
+    tela.bind("<B1-Motion>", mover)
+
+    for i, (nome, lado) in enumerate((("Inicio", "left"), ("Fim", "right"))):
+        c = ctk.CTkFrame(linha_, fg_color=CARTAO, corner_radius=14)
+        c.pack(side=lado)
+        ctk.CTkLabel(c, text=nome, font=F, text_color=SUAVE).grid(row=0, column=0, columnspan=3)
+        t = ctk.CTkLabel(c, text="", width=80, font=FB, text_color=TEXTO)
+        t.grid(row=1, column=1)
+        textos.append(t)
+        for coluna, sinal, passo in ((0, "-", -1), (2, "+", 1)):
+            ctk.CTkButton(c, text=sinal, width=30, height=28, font=FB, fg_color=BOTAO2, hover_color=HOVER,
+                          command=lambda i=i, p=passo: definir(i, val[i] + p)).grid(row=1, column=coluna, padx=8, pady=(0, 8))
+    total = ctk.CTkLabel(j, text="", font=F, text_color=SUAVE)
+    total.pack(pady=4)
+
+    def concluir(trecho):
+        j.destroy()
+        baixar_com(trecho, dados)
+
+    def cancelar():
+        j.destroy()
+        botao.configure(state="normal")
+
+    b = ctk.CTkFrame(j, fg_color="transparent")
+    b.pack(pady=4)
+    ctk.CTkButton(b, text="Baixar inteiro", command=lambda: concluir(None), width=150, height=36, font=F,
+                  fg_color=BOTAO2, hover_color=HOVER).pack(side="left", padx=6)
+    ctk.CTkButton(b, text="Cortar e baixar", command=lambda: concluir(tuple(val)), width=150, height=36, font=F,
+                  fg_color=ROXO, hover_color=HOVER).pack(side="left", padx=6)
+    j.protocol("WM_DELETE_WINDOW", cancelar)
+    desenhar()
+    j.after(200, j.grab_set)
+
+def iniciar():
+    if not url.get().strip().startswith("http"):
+        log("Cole um link valido.")
+        return
+    dados = (url.get().strip(), tipo.get(), formato.get(), qualidade.get(), pasta.get(), firefox.get())
+    if tipo.get() == "Imagem":
+        baixar_com(None, dados)
+    else:
+        botao.configure(state="disabled")
+        log("Lendo as informacoes do link...")
+        threading.Thread(target=ler_duracao, daemon=True, args=(dados,)).start()
+
+def buscar_atualizacao():
+    try:
+        if not versao.REPO:
+            raise RuntimeError("A atualizacao so funciona no programa instalado pelo GitHub.")
+        api = f"https://api.github.com/repos/{versao.REPO}/releases/latest"
+        dados = json.load(urlopen(Request(api, headers={"User-Agent": "BaixaTudo"}), timeout=20))
+        nova = int(dados["tag_name"].rsplit(".", 1)[1])
+        if nova <= versao.VERSAO:
+            log("Voce ja esta na versao mais nova.")
+        else:
+            link = next(a["browser_download_url"] for a in dados["assets"] if a["name"] == "BaixaTudo-Setup.exe")
+            log("Baixando a nova versao, aguarde...")
+            destino = os.path.join(tempfile.mkdtemp(), "BaixaTudo-Setup.exe")
+            with urlopen(Request(link, headers={"User-Agent": "BaixaTudo"}), timeout=60) as r, open(destino, "wb") as arq:
+                shutil.copyfileobj(r, arq)
+            msgs.put(("instalar", destino))
+            return
+    except Exception as e:
+        log(f"Nao foi possivel atualizar: {e}")
+    msgs.put(("fim", None))
+
+def atualizar_app():
+    botao.configure(state="disabled")
+    botao_upd.configure(state="disabled")
+    log("Procurando atualizacao...")
+    threading.Thread(target=buscar_atualizacao, daemon=True).start()
+
+botao_upd = ctk.CTkButton(root, text="Atualizar", command=atualizar_app, width=90, height=28, corner_radius=10,
+                          font=F, fg_color=BOTAO2, hover_color=HOVER)
+botao_upd.place(relx=1.0, x=-24, y=18, anchor="ne")
+
+botao = ctk.CTkButton(root, text="Baixar", command=iniciar, height=44, corner_radius=14,
+                      font=FB, fg_color=ROXO, hover_color=HOVER)
+botao.pack(fill="x", padx=24, pady=(2, 12))
+barra = ctk.CTkProgressBar(root, height=8, fg_color=CARTAO, progress_color="#a67cff")
+barra.set(0)
+barra.pack(fill="x", padx=24)
+saida = ctk.CTkTextbox(root, height=80, corner_radius=14, fg_color=CARTAO, text_color=SUAVE, font=F, wrap="word")
+saida.pack(fill="both", expand=True, padx=24, pady=(12, 20))
+
+def ler():
+    while not msgs.empty():
+        k, v = msgs.get()
+        if k == "log":
+            saida.insert("end", v + "\n")
+            saida.see("end")
+        elif k == "bar":
+            barra.set(v / 100)
+        elif k == "corte":
+            if v[1] > 1:
+                janela_corte(*v)
+            else:
+                log("Nao consegui ler a duracao. Baixando inteiro.")
+                baixar_com(None, v[0])
+        elif k == "instalar":
+            # instala sozinho e reabre o programa ao terminar
+            subprocess.Popen([v, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
+                             env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
+            root.destroy()
+            return
+        else:
+            botao.configure(state="normal")
+            botao_upd.configure(state="normal")
+    root.after(100, ler)
+ler()
+root.mainloop()

@@ -1,0 +1,43 @@
+name: Criar instalador
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9 * * 1"
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install "yt-dlp[default]" gallery-dl imageio-ffmpeg deno customtkinter pyinstaller
+      - name: Copiar ffmpeg e deno
+        run: |
+          python -c "import imageio_ffmpeg,shutil; shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(),'ffmpeg.exe')"
+          python -c "import deno,shutil; shutil.copy(deno.find_deno_bin(),'deno.exe')"
+      - name: Gravar versao
+        run: |
+          python -c "import os; e=os.environ; open('versao.py','w').write('REPO = %r\nVERSAO = %s\n' % (e['GITHUB_REPOSITORY'], e['GITHUB_RUN_NUMBER']))"
+      - name: Criar programa
+        run: pyinstaller --noconfirm --onefile --windowed --name BaixaTudo --add-binary "ffmpeg.exe;." --add-binary "deno.exe;." --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all gallery_dl --collect-all customtkinter app.py
+      - name: Criar instalador
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = (Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1).FullName
+          & $iscc installer.iss
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BaixaTudo-Setup
+          path: Output/BaixaTudo-Setup.exe
+      - name: Publicar em Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.0.${{ github.run_number }}" Output/BaixaTudo-Setup.exe --title "BaixaTudo 1.0.${{ github.run_number }}" --notes "Instalador para Windows"
