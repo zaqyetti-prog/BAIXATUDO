@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Instalar dependencias
-        run: pip install "yt-dlp[default]" gallery-dl imageio-ffmpeg deno customtkinter pyinstaller
+        run: pip install "yt-dlp[default]" gallery-dl imageio-ffmpeg deno customtkinter pillow pyinstaller
       - name: Copiar ffmpeg e deno
         run: |
           python -c "import imageio_ffmpeg,shutil; shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(),'ffmpeg.exe')"

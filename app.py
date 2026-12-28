@@ -2,6 +2,8 @@ import html, json, os, queue, re, shutil, subprocess, sys, tempfile, threading
 import tkinter as tk
 from tkinter import filedialog
 import customtkinter as ctk
+from io import BytesIO
+from PIL import Image, ImageOps
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -142,12 +144,12 @@ def trabalhar(url, tipo, formato, qualidade, pasta, firefox, trecho=None):
     msgs.put(("fim", None))
 
 ctk.set_appearance_mode("dark")
-FUNDO, ROXO, TEXTO, SUAVE = "#241d4d", "#743ee4", "#ffffff", "#bdb6e3"
-CARTAO, CAMPO, BOTAO2, HOVER = "#32286b", "#261f55", "#453894", "#5c30bd"
+FUNDO, ROXO, TEXTO, SUAVE = "#1f2633", "#2f86ff", "#ffffff", "#98a6bd"
+CARTAO, CAMPO, BOTAO2, HOVER = "#2a3345", "#222a39", "#37435a", "#1f6fe0"
 root = ctk.CTk(fg_color=FUNDO)
 root.title("BaixaTudo")
-root.geometry("640x700")
-root.minsize(600, 700)
+root.geometry("940x660")
+root.minsize(940, 660)
 FONTE = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
 F = ctk.CTkFont(FONTE, 13)
 FB = ctk.CTkFont(FONTE, 15, "bold")
@@ -160,8 +162,8 @@ pasta = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Downloads"))
 firefox = tk.BooleanVar()
 
 def cartao():
-    c = ctk.CTkFrame(root, fg_color=CARTAO, corner_radius=20)
-    c.pack(fill="x", padx=24, pady=(0, 12))
+    c = ctk.CTkFrame(direita, fg_color=CARTAO, corner_radius=20)
+    c.pack(fill="x", pady=(0, 10))
     c.columnconfigure(1, weight=1)
     return c
 
@@ -170,7 +172,7 @@ def botao_cinza(pai, texto, comando):
                          font=F, fg_color=BOTAO2, hover_color=HOVER, text_color=TEXTO)
 
 def campo(pai, var, dica=None):
-    e = ctk.CTkEntry(pai, height=34, corner_radius=10, border_width=1, border_color="#54489f",
+    e = ctk.CTkEntry(pai, height=34, corner_radius=10, border_width=1, border_color="#3b475e",
                      fg_color=CAMPO, text_color=TEXTO, font=F)
     e.configure(textvariable=var)
     return e
@@ -189,10 +191,38 @@ def colar():
     except tk.TclError:
         pass
 
-ctk.CTkLabel(root, text="  VIDEOS, MUSICAS E IMAGENS  ", font=ctk.CTkFont(FONTE, 11, "bold"), fg_color=ROXO,
-             corner_radius=13, height=26, text_color=TEXTO).pack(anchor="w", padx=26, pady=(18, 4))
-ctk.CTkLabel(root, text="BaixaTudo", font=ctk.CTkFont(FONTE, 34, "bold"), text_color=TEXTO).pack(anchor="w", padx=26)
-ctk.CTkLabel(root, text="Cole o link e escolha o formato", font=F, text_color=SUAVE).pack(anchor="w", padx=26, pady=(0, 10))
+k = ctk.ScalingTracker.get_widget_scaling(root)
+topo = tk.Canvas(root, height=int(86 * k), bg=FUNDO, highlightthickness=0)
+topo.pack(fill="x")
+
+def desenhar_topo(ev):
+    topo.delete("all")
+    w, h = ev.width, ev.height
+    topo.create_polygon(w * 0.55, 0, w, 0, w, h, w * 0.47, h, fill="#2f6fe8", outline="")
+    topo.create_polygon(w * 0.55, 0, w * 0.68, 0, w * 0.60, h, w * 0.47, h, fill="#35a8f5", outline="")
+    topo.create_text(26 * k, 34 * k, anchor="w", text="BaixaTudo", fill=TEXTO, font=(FONTE, -int(30 * k), "bold"))
+    topo.create_text(27 * k, 66 * k, anchor="w", text="Videos, musicas e imagens", fill=SUAVE, font=(FONTE, -int(13 * k)))
+topo.bind("<Configure>", desenhar_topo)
+
+corpo = ctk.CTkFrame(root, fg_color="transparent")
+corpo.pack(fill="x", padx=24, pady=(10, 0))
+esquerda = ctk.CTkFrame(corpo, fg_color=CARTAO, corner_radius=20, width=352, height=372)
+esquerda.pack(side="left", fill="y", padx=(0, 14), pady=(0, 10))
+esquerda.pack_propagate(False)
+direita = ctk.CTkFrame(corpo, fg_color="transparent")
+direita.pack(side="left", fill="both", expand=True)
+
+quadro = ctk.CTkFrame(esquerda, width=320, height=200, fg_color=CAMPO, corner_radius=16)
+quadro.pack(padx=16, pady=16)
+quadro.pack_propagate(False)
+miniatura = ctk.CTkLabel(quadro, text="", font=F, text_color=SUAVE)
+miniatura.pack(expand=True)
+titulo_video = ctk.CTkLabel(esquerda, text="", font=FB, text_color=TEXTO, wraplength=310, justify="left")
+titulo_video.pack(anchor="w", padx=18)
+detalhe = ctk.CTkLabel(esquerda, text="", font=F, text_color=SUAVE)
+detalhe.pack(anchor="w", padx=18)
+estado = ctk.CTkLabel(esquerda, text="", font=F, height=34, corner_radius=12, fg_color=CAMPO, text_color=SUAVE)
+estado.pack(side="bottom", fill="x", padx=16, pady=16)
 
 c = cartao()
 rotulo(c, "Link", 0)
@@ -387,16 +417,76 @@ def atualizar_app():
 
 botao_upd = ctk.CTkButton(root, text="Atualizar", command=atualizar_app, width=90, height=28, corner_radius=10,
                           font=F, fg_color=BOTAO2, hover_color=HOVER)
-botao_upd.place(relx=1.0, x=-24, y=18, anchor="ne")
+botao_upd.configure(bg_color="#2f6fe8")
+botao_upd.place(relx=1.0, x=-24, y=26, anchor="ne")
 
-botao = ctk.CTkButton(root, text="Baixar", command=iniciar, height=44, corner_radius=14,
+botao = ctk.CTkButton(direita, text="Baixar", command=iniciar, height=44, corner_radius=14,
                       font=FB, fg_color=ROXO, hover_color=HOVER)
-botao.pack(fill="x", padx=24, pady=(2, 12))
-barra = ctk.CTkProgressBar(root, height=8, fg_color=CARTAO, progress_color="#a67cff")
+botao.pack(fill="x", pady=(0, 10))
+barra = ctk.CTkProgressBar(root, height=8, fg_color=CARTAO, progress_color="#35c5ff")
 barra.set(0)
 barra.pack(fill="x", padx=24)
 saida = ctk.CTkTextbox(root, height=80, corner_radius=14, fg_color=CARTAO, text_color=SUAVE, font=F, wrap="word")
 saida.pack(fill="both", expand=True, padx=24, pady=(12, 20))
+
+agendado, pedido = None, 0
+imagem_atual = None
+
+def mostrar_previa(img, titulo, info, situacao, cor):
+    global imagem_atual
+    for w in quadro.winfo_children():
+        w.destroy()
+    imagem_atual = ctk.CTkImage(img, size=(304, 171)) if img else None
+    ctk.CTkLabel(quadro, text="" if img else "A miniatura aparece aqui", image=imagem_atual,
+                 font=F, text_color=SUAVE).pack(expand=True)
+    titulo_video.configure(text=titulo[:80])
+    detalhe.configure(text=info)
+    estado.configure(text=situacao, text_color=cor)
+
+def carregar_previa(numero, link, firefox_):
+    try:
+        alvo = busca_spotify(link) if "spotify.com" in link else link
+        opts = {"noplaylist": True, "playlist_items": "1", "logger": Logger()}
+        if firefox_:
+            opts["cookiesfrombrowser"] = ("firefox",)
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(alvo, download=False, process=True)
+        if info.get("entries") is not None:
+            info = list(info["entries"])[0]
+        img = None
+        if info.get("thumbnail"):
+            try:
+                req = Request(info["thumbnail"], headers={"User-Agent": "Mozilla/5.0"})
+                img = Image.open(BytesIO(urlopen(req, timeout=20).read())).convert("RGB")
+                img = ImageOps.pad(img, (608, 342), color=CAMPO)
+            except Exception:
+                img = None
+        duracao = info.get("duration")
+        msgs.put(("previa", (numero, img, info.get("title") or "", tempo(duracao) if duracao else "",
+                             "\u2713  Pronto para baixar", "#4ade80")))
+    except Exception:
+        msgs.put(("previa", (numero, None, "", "", "Sem previa. Voce ainda pode tentar baixar.", "#fbbf24")))
+
+def pedir_previa():
+    link = url.get().strip()
+    if link.startswith("http"):
+        mostrar_previa(None, "", "", "Carregando...", SUAVE)
+        threading.Thread(target=carregar_previa, daemon=True, args=(pedido, link, firefox.get())).start()
+
+def link_mudou(*_):
+    global agendado, pedido
+    pedido += 1
+    if agendado:
+        root.after_cancel(agendado)
+    mostrar_previa(None, "", "", "Cole um link para comecar", SUAVE)
+    if "spotify.com" in url.get() and tipo.get() != "Musica":
+        tipo.set("Musica")
+        atualizar()
+    agendado = root.after(700, pedir_previa)
+
+url.trace_add("write", link_mudou)
+firefox.trace_add("write", link_mudou)
+mostrar_previa(None, "", "", "Cole um link para comecar", SUAVE)
 
 def ler():
     while not msgs.empty():
@@ -406,6 +496,9 @@ def ler():
             saida.see("end")
         elif k == "bar":
             barra.set(v / 100)
+        elif k == "previa":
+            if v[0] == pedido:  # ignora resposta de um link antigo
+                mostrar_previa(*v[1:])
         elif k == "corte":
             if v[1] > 1:
                 janela_corte(*v)
