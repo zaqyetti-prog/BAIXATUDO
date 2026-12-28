@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Instalar dependencias
-        run: pip install "yt-dlp[default]" gallery-dl imageio-ffmpeg deno customtkinter pillow pyinstaller
+        run: pip install "yt-dlp[default]" gallery-dl imageio-ffmpeg deno customtkinter pillow ffpyplayer pyinstaller
       - name: Copiar ffmpeg e deno
         run: |
           python -c "import imageio_ffmpeg,shutil; shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(),'ffmpeg.exe')"
@@ -25,7 +25,15 @@ jobs:
         run: |
           python -c "import os; e=os.environ; open('versao.py','w').write('REPO = %r\nVERSAO = %s\n' % (e['GITHUB_REPOSITORY'], e['GITHUB_RUN_NUMBER']))"
       - name: Criar programa
-        run: pyinstaller --noconfirm --onefile --windowed --name ZCreatools --icon icone.ico --add-data "logo.png;." --add-data "icone.ico;." --add-binary "ffmpeg.exe;." --add-binary "deno.exe;." --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all gallery_dl --collect-all customtkinter app.py
+        shell: pwsh
+        run: |
+          $p = python -c "import sys; print(sys.prefix)"
+          pyinstaller --noconfirm --onefile --windowed --name ZCreatools --icon icone.ico --add-data "logo.png;." --add-data "icone.ico;." --add-binary "ffmpeg.exe;." --add-binary "deno.exe;." --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all gallery_dl --collect-all customtkinter --collect-submodules ffpyplayer --add-binary "$p\share\ffpyplayer\ffmpeg\bin\*.dll;share\ffpyplayer\ffmpeg\bin" --add-binary "$p\share\ffpyplayer\sdl\bin\*.dll;share\ffpyplayer\sdl\bin" app.py
+      - name: Testar o player
+        shell: pwsh
+        run: |
+          $t = Start-Process dist/ZCreatools.exe -ArgumentList "--teste" -Wait -PassThru
+          if ($t.ExitCode -ne 0) { throw "O player de video nao foi empacotado" }
       - name: Criar instalador
         shell: pwsh
         run: |

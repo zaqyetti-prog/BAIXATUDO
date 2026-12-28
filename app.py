@@ -1,3 +1,4 @@
+import atexit, time
 import html, json, os, queue, re, shutil, subprocess, sys, tempfile, threading
 import tkinter as tk
 from tkinter import filedialog
@@ -15,6 +16,14 @@ if sys.stderr is None:
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 os.environ["PATH"] = BASE + os.pathsep + os.environ.get("PATH", "")
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# teste usado pelo GitHub para conferir se o player foi empacotado
+if len(sys.argv) > 1 and sys.argv[1] == "--teste":
+    try:
+        from ffpyplayer.player import MediaPlayer
+        sys.exit(0)
+    except Exception:
+        sys.exit(1)
 
 # modo interno usado para baixar imagens
 if len(sys.argv) > 1 and sys.argv[1] == "--gallery":
@@ -224,7 +233,7 @@ direita = ctk.CTkFrame(corpo, fg_color="transparent")
 direita.pack(side="left", fill="both", expand=True)
 
 quadro = ctk.CTkFrame(esquerda, width=320, height=200, fg_color=CAMPO, corner_radius=16)
-quadro.pack(padx=16, pady=16)
+quadro.pack(padx=16, pady=(14, 6))
 quadro.pack_propagate(False)
 miniatura = ctk.CTkLabel(quadro, text="", font=F, text_color=SUAVE)
 miniatura.pack(expand=True)
@@ -391,6 +400,7 @@ def iniciar():
     if not url.get().strip().startswith("http"):
         log("Cole um link valido.")
         return
+    pausar()
     dados = (url.get().strip(), tipo.get(), formato.get(), qualidade.get(), pasta.get(), firefox.get())
     if tipo.get() == "Imagem":
         baixar_com(None, dados)
@@ -460,13 +470,149 @@ saida.pack(fill="both", expand=True, padx=24, pady=(12, 20))
 agendado, pedido = None, 0
 imagem_atual = None
 
+# ---------- previa em video (mini player) ----------
+PASTA_PREVIA = tempfile.mkdtemp(prefix="zcreatools_")
+atexit.register(shutil.rmtree, PASTA_PREVIA, ignore_errors=True)
+player, tela_video, foto = None, None, None
+arquivo_previa, carregando_video, tocando, arrastando = "", 0, False, 0.0
+duracao_video = 0
+
+controles = ctk.CTkFrame(esquerda, fg_color="transparent", height=30)
+controles.pack(fill="x", padx=16)
+botao_play = ctk.CTkButton(controles, text="\u25B6", width=34, height=28, corner_radius=10, font=F,
+                           fg_color=ROXO, hover_color=HOVER, command=lambda: tocar(), state="disabled")
+botao_play.pack(side="left")
+rotulo_tempo = ctk.CTkLabel(controles, text="00:00 / 00:00", font=F, text_color=SUAVE, width=96)
+rotulo_tempo.pack(side="right")
+
+def pular(valor):
+    global arrastando
+    if player and duracao_video:
+        arrastando = time.time() + 0.5
+        player.seek(float(valor) * duracao_video, relative=False, accurate=False)
+        rotulo_tempo.configure(text=f"{tempo(float(valor) * duracao_video)} / {tempo(duracao_video)}")
+
+barrinha = ctk.CTkSlider(controles, from_=0, to=1, command=pular, progress_color=ROXO, button_color=TEXTO,
+                         button_hover_color=TEXTO, fg_color=CAMPO, state="disabled")
+barrinha.set(0)
+barrinha.pack(side="left", fill="x", expand=True, padx=8)
+
+def parar_player():
+    global player, tela_video, foto, tocando, arquivo_previa, carregando_video, duracao_video
+    if player:
+        player.close_player()
+    player, tela_video, foto, tocando = None, None, None, False
+    arquivo_previa, carregando_video, duracao_video = "", 0, 0
+    barrinha.set(0)
+    barrinha.configure(state="disabled")
+    botao_play.configure(text="\u25B6", state="disabled")
+    rotulo_tempo.configure(text="00:00 / 00:00")
+
+def pausar():
+    global tocando
+    if player and tocando:
+        player.set_pause(True)
+        tocando = False
+        botao_play.configure(text="\u25B6")
+
+def tocar(*_):
+    global tocando, carregando_video
+    if player:
+        if tocando:
+            pausar()
+        else:
+            if barrinha.get() >= 0.99:
+                player.seek(0, relative=False)
+            player.set_pause(False)
+            tocando = True
+            botao_play.configure(text="\u23F8")
+    elif not carregando_video:
+        carregando_video = pedido
+        botao_play.configure(state="disabled")
+        estado.configure(text="Carregando o video...", text_color=SUAVE)
+        threading.Thread(target=baixar_previa, daemon=True,
+                         args=(pedido, url.get().strip(), firefox.get())).start()
+
+def baixar_previa(numero, link, firefox_):
+    """Baixa uma copia leve (480p) so para assistir antes."""
+    try:
+        alvo = busca_spotify(link) if "spotify.com" in link else link
+        opts = {"noplaylist": True, "playlist_items": "1", "logger": Logger(),
+                "outtmpl": os.path.join(PASTA_PREVIA, f"previa{numero}.%(ext)s"),
+                "format": "bv*+ba/b", "format_sort": ["res:480", "vcodec:h264", "acodec:aac"],
+                "ffmpeg_location": BASE if os.path.exists(os.path.join(BASE, "ffmpeg.exe")) else None}
+        if firefox_:
+            opts["cookiesfrombrowser"] = ("firefox",)
+        with yt_dlp.YoutubeDL(opts) as y:
+            y.download([alvo])
+        nomes = [n for n in os.listdir(PASTA_PREVIA)
+                 if n.startswith(f"previa{numero}.") and not n.endswith((".part", ".ytdl"))]
+        msgs.put(("video", (numero, os.path.join(PASTA_PREVIA, nomes[0]))))
+    except Exception:
+        msgs.put(("video", (numero, "")))
+
+def abrir_player(numero, caminho):
+    global player, tela_video, tocando, carregando_video
+    if numero != pedido:
+        return
+    carregando_video = 0
+    botao_play.configure(state="normal")
+    if not caminho:
+        estado.configure(text="Nao deu para reproduzir este link.", text_color="#fbbf24")
+        return
+    try:
+        from ffpyplayer.player import MediaPlayer
+        player = MediaPlayer(caminho, ff_opts={"out_fmt": "rgb24"})
+    except Exception as e:
+        log(f"Erro no player: {e}")
+        return
+    for w in quadro.winfo_children():
+        w.destroy()
+    tela_video = tk.Label(quadro, bg=CAMPO, bd=0, cursor="hand2")
+    tela_video.pack(expand=True)
+    tela_video.bind("<Button-1>", tocar)
+    tocando = True
+    botao_play.configure(text="\u23F8")
+    barrinha.configure(state="normal")
+    estado.configure(text="\u2713  Pronto para baixar", text_color="#4ade80")
+    quadro_a_quadro(player)
+
+def quadro_a_quadro(atual):
+    global foto, duracao_video
+    if player is not atual:  # este player ja foi fechado
+        return
+    frame, val = atual.get_frame()
+    espera = 30
+    if not duracao_video:
+        duracao_video = atual.get_metadata().get("duration") or 0
+    if val == "eof":
+        pausar()
+    elif frame:
+        imagem, pts = frame
+        largura, altura = imagem.get_size()
+        img = Image.frombytes("RGB", (largura, altura), bytes(imagem.to_bytearray()[0]))
+        foto = ImageTk.PhotoImage(ImageOps.contain(img, (int(304 * k), int(184 * k))))
+        tela_video.configure(image=foto)
+        if duracao_video and time.time() > arrastando:
+            barrinha.set(pts / duracao_video)
+            rotulo_tempo.configure(text=f"{tempo(pts)} / {tempo(duracao_video)}")
+        if isinstance(val, float):
+            espera = max(1, int(val * 1000))
+    root.after(espera, quadro_a_quadro, atual)
+
 def mostrar_previa(img, titulo, info, situacao, cor):
     global imagem_atual
     for w in quadro.winfo_children():
         w.destroy()
     imagem_atual = ctk.CTkImage(img, size=(304, 171)) if img else None
-    ctk.CTkLabel(quadro, text="" if img else "A miniatura aparece aqui", image=imagem_atual,
-                 font=F, text_color=SUAVE).pack(expand=True)
+    capa = ctk.CTkLabel(quadro, text="" if img else "A miniatura aparece aqui", image=imagem_atual,
+                        font=F, text_color=SUAVE)
+    capa.pack(expand=True)
+    pode_tocar = situacao.startswith("\u2713") and bool(info)  # so videos tem duracao
+    if pode_tocar:
+        capa.configure(cursor="hand2")
+        capa.bind("<Button-1>", tocar)
+    botao_play.configure(state="normal" if pode_tocar else "disabled")
     titulo_video.configure(text=titulo[:80])
     detalhe.configure(text=info)
     estado.configure(text=situacao, text_color=cor)
@@ -504,6 +650,7 @@ def pedir_previa():
 def link_mudou(*_):
     global agendado, pedido
     pedido += 1
+    parar_player()
     if agendado:
         root.after_cancel(agendado)
     mostrar_previa(None, "", "", "Cole um link para comecar", SUAVE)
@@ -527,6 +674,8 @@ def ler():
         elif k == "arquivo":
             global ultimo_arquivo
             ultimo_arquivo = v
+        elif k == "video":
+            abrir_player(*v)
         elif k == "previa":
             if v[0] == pedido:  # ignora resposta de um link antigo
                 mostrar_previa(*v[1:])
