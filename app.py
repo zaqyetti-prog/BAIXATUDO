@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import filedialog
 import customtkinter as ctk
 from io import BytesIO
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageTk
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -32,6 +32,10 @@ QUALIDADES = {"Video": ["Superior (maxima)", "4K (2160p)", "2K (1440p)", "Alta (
               "Musica": ["Superior (320 kbps)", "Alta (192 kbps)", "Media (128 kbps)"],
               "Imagem": ["Original"]}
 msgs = queue.Queue()
+ultimo_arquivo = ""
+
+def salvou(caminho):
+    msgs.put(("arquivo", caminho))
 
 def log(texto):
     msgs.put(("log", texto))
@@ -72,7 +76,7 @@ def busca_spotify(url):
 
 def baixar_midia(url, tipo, formato, qualidade, pasta, firefox, trecho=None):
     opts = {"outtmpl": os.path.join(pasta, "%(title).150B [%(id)s].%(ext)s"),
-            "noplaylist": True, "logger": Logger(), "progress_hooks": [progresso],
+            "noplaylist": True, "logger": Logger(), "progress_hooks": [progresso], "post_hooks": [salvou],
             "ffmpeg_location": BASE if os.path.exists(os.path.join(BASE, "ffmpeg.exe")) else None}
     if trecho:
         opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [trecho])
@@ -125,6 +129,7 @@ def baixar_imagem(url, formato, pasta, firefox):
             else:
                 subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", origem, destino],
                                check=True, capture_output=True, creationflags=NOWIN)
+            salvou(destino)
         log(f"{len(arquivos)} imagem(ns) salva(s).")
 
 def trabalhar(url, tipo, formato, qualidade, pasta, firefox, trecho=None):
@@ -147,7 +152,10 @@ ctk.set_appearance_mode("dark")
 FUNDO, ROXO, TEXTO, SUAVE = "#1f2633", "#2f86ff", "#ffffff", "#98a6bd"
 CARTAO, CAMPO, BOTAO2, HOVER = "#2a3345", "#222a39", "#37435a", "#1f6fe0"
 root = ctk.CTk(fg_color=FUNDO)
-root.title("BaixaTudo")
+root.title("ZCREATOOLS")
+if os.name == "nt":
+    # o customtkinter troca o icone na abertura, por isso aplicamos depois
+    root.after(300, lambda: root.iconbitmap(os.path.join(BASE, "icone.ico")))
 root.geometry("940x660")
 root.minsize(940, 660)
 FONTE = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
@@ -195,12 +203,15 @@ k = ctk.ScalingTracker.get_widget_scaling(root)
 topo = tk.Canvas(root, height=int(86 * k), bg=FUNDO, highlightthickness=0)
 topo.pack(fill="x")
 
+marca = Image.open(os.path.join(BASE, "logo.png"))
+marca = ImageTk.PhotoImage(marca.resize((int(220 * k), int(220 * k * marca.height / marca.width)), Image.LANCZOS))
+
 def desenhar_topo(ev):
     topo.delete("all")
     w, h = ev.width, ev.height
     topo.create_polygon(w * 0.55, 0, w, 0, w, h, w * 0.47, h, fill="#2f6fe8", outline="")
     topo.create_polygon(w * 0.55, 0, w * 0.68, 0, w * 0.60, h, w * 0.47, h, fill="#35a8f5", outline="")
-    topo.create_text(26 * k, 34 * k, anchor="w", text="BaixaTudo", fill=TEXTO, font=(FONTE, -int(30 * k), "bold"))
+    topo.create_image(26 * k, 34 * k, anchor="w", image=marca)
     topo.create_text(27 * k, 66 * k, anchor="w", text="Videos, musicas e imagens", fill=SUAVE, font=(FONTE, -int(13 * k)))
 topo.bind("<Configure>", desenhar_topo)
 
@@ -393,15 +404,15 @@ def buscar_atualizacao():
         if not versao.REPO:
             raise RuntimeError("A atualizacao so funciona no programa instalado pelo GitHub.")
         api = f"https://api.github.com/repos/{versao.REPO}/releases/latest"
-        dados = json.load(urlopen(Request(api, headers={"User-Agent": "BaixaTudo"}), timeout=20))
+        dados = json.load(urlopen(Request(api, headers={"User-Agent": "ZCreatools"}), timeout=20))
         nova = int(dados["tag_name"].rsplit(".", 1)[1])
         if nova <= versao.VERSAO:
             log("Voce ja esta na versao mais nova.")
         else:
-            link = next(a["browser_download_url"] for a in dados["assets"] if a["name"] == "BaixaTudo-Setup.exe")
+            link = next(a["browser_download_url"] for a in dados["assets"] if a["name"] == "ZCreatools-Setup.exe")
             log("Baixando a nova versao, aguarde...")
-            destino = os.path.join(tempfile.mkdtemp(), "BaixaTudo-Setup.exe")
-            with urlopen(Request(link, headers={"User-Agent": "BaixaTudo"}), timeout=60) as r, open(destino, "wb") as arq:
+            destino = os.path.join(tempfile.mkdtemp(), "ZCreatools-Setup.exe")
+            with urlopen(Request(link, headers={"User-Agent": "ZCreatools"}), timeout=60) as r, open(destino, "wb") as arq:
                 shutil.copyfileobj(r, arq)
             msgs.put(("instalar", destino))
             return
@@ -423,9 +434,26 @@ botao_upd.place(relx=1.0, x=-24, y=26, anchor="ne")
 botao = ctk.CTkButton(direita, text="Baixar", command=iniciar, height=44, corner_radius=14,
                       font=FB, fg_color=ROXO, hover_color=HOVER)
 botao.pack(fill="x", pady=(0, 10))
-barra = ctk.CTkProgressBar(root, height=8, fg_color=CARTAO, progress_color="#35c5ff")
+rodape = ctk.CTkFrame(root, fg_color="transparent")
+rodape.pack(fill="x", padx=24)
+
+def abrir_local():
+    if os.path.exists(ultimo_arquivo):
+        if os.name == "nt":
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(ultimo_arquivo)}"')
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(ultimo_arquivo)])
+    elif os.path.isdir(pasta.get()):
+        if os.name == "nt":
+            os.startfile(pasta.get())
+    else:
+        log("Pasta nao encontrada.")
+
+ctk.CTkButton(rodape, text="Abrir local", command=abrir_local, width=100, height=28, corner_radius=10,
+              font=F, fg_color=BOTAO2, hover_color=HOVER).pack(side="right", padx=(12, 0))
+barra = ctk.CTkProgressBar(rodape, height=8, fg_color=CARTAO, progress_color="#35c5ff")
 barra.set(0)
-barra.pack(fill="x", padx=24)
+barra.pack(side="left", fill="x", expand=True)
 saida = ctk.CTkTextbox(root, height=80, corner_radius=14, fg_color=CARTAO, text_color=SUAVE, font=F, wrap="word")
 saida.pack(fill="both", expand=True, padx=24, pady=(12, 20))
 
@@ -496,6 +524,9 @@ def ler():
             saida.see("end")
         elif k == "bar":
             barra.set(v / 100)
+        elif k == "arquivo":
+            global ultimo_arquivo
+            ultimo_arquivo = v
         elif k == "previa":
             if v[0] == pedido:  # ignora resposta de um link antigo
                 mostrar_previa(*v[1:])

@@ -1,18 +1,30 @@
 [Setup]
-AppName=BaixaTudo
+; mesmo AppId de antes, para atualizar por cima da instalacao antiga
+AppId=BaixaTudo
+AppName=ZCREATOOLS
 AppVersion=1.0
-DefaultDirName={autopf}\BaixaTudo
+DefaultDirName={autopf}\ZCreatools
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
-OutputBaseFilename=BaixaTudo-Setup
+OutputBaseFilename=ZCreatools-Setup
+SetupIconFile=icone.ico
+UninstallDisplayIcon={app}\ZCreatools.exe
 ArchitecturesInstallIn64BitMode=x64compatible
 
+[InstallDelete]
+Type: files; Name: "{app}\BaixaTudo.exe"
+Type: files; Name: "{autoprograms}\BaixaTudo.lnk"
+Type: files; Name: "{autodesktop}\BaixaTudo.lnk"
+
+Type: files; Name: "{autoprograms}\ZCreatools.lnk"
+Type: files; Name: "{autodesktop}\ZCreatools.lnk"
+
 [Files]
-Source: "dist\BaixaTudo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\ZCreatools.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\BaixaTudo"; Filename: "{app}\BaixaTudo.exe"
-Name: "{autodesktop}\BaixaTudo"; Filename: "{app}\BaixaTudo.exe"
+Name: "{autoprograms}\ZCREATOOLS"; Filename: "{app}\ZCreatools.exe"
+Name: "{autodesktop}\ZCREATOOLS"; Filename: "{app}\ZCreatools.exe"
 
 [Run]
-Filename: "{app}\BaixaTudo.exe"; Description: "Abrir o BaixaTudo"; Flags: nowait postinstall
+Filename: "{app}\ZCreatools.exe"; Description: "Abrir o ZCREATOOLS"; Flags: nowait postinstall

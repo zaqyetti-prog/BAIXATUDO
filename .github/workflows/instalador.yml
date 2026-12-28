@@ -25,7 +25,7 @@ jobs:
         run: |
           python -c "import os; e=os.environ; open('versao.py','w').write('REPO = %r\nVERSAO = %s\n' % (e['GITHUB_REPOSITORY'], e['GITHUB_RUN_NUMBER']))"
       - name: Criar programa
-        run: pyinstaller --noconfirm --onefile --windowed --name BaixaTudo --add-binary "ffmpeg.exe;." --add-binary "deno.exe;." --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all gallery_dl --collect-all customtkinter app.py
+        run: pyinstaller --noconfirm --onefile --windowed --name ZCreatools --icon icone.ico --add-data "logo.png;." --add-data "icone.ico;." --add-binary "ffmpeg.exe;." --add-binary "deno.exe;." --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all gallery_dl --collect-all customtkinter app.py
       - name: Criar instalador
         shell: pwsh
         run: |
@@ -34,10 +34,13 @@ jobs:
           & $iscc installer.iss
       - uses: actions/upload-artifact@v6
         with:
-          name: BaixaTudo-Setup
-          path: Output/BaixaTudo-Setup.exe
+          name: ZCreatools-Setup
+          path: Output/ZCreatools-Setup.exe
       - name: Publicar em Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.0.${{ github.run_number }}" Output/BaixaTudo-Setup.exe --title "BaixaTudo 1.0.${{ github.run_number }}" --notes "Instalador para Windows"
+        run: |
+          # a copia com o nome antigo permite que a versao ja instalada se atualize pelo botao
+          Copy-Item Output/ZCreatools-Setup.exe Output/BaixaTudo-Setup.exe
+          gh release create "v1.0.${{ github.run_number }}" Output/ZCreatools-Setup.exe Output/BaixaTudo-Setup.exe --title "ZCreatools 1.0.${{ github.run_number }}" --notes "Instalador para Windows"
