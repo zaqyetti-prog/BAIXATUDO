@@ -286,15 +286,8 @@ quadro = tk.Canvas(esquerda, bg=CAMPO, highlightthickness=0, width=10, height=in
 quadro.pack(fill="both", expand=True, padx=16, pady=(16, 8))
 titulo_video = ctk.CTkLabel(esquerda, text="", font=FB, text_color=TEXTO, justify="left", anchor="w")
 titulo_video.pack(fill="x", padx=18)
-largura_titulo = [0]
-
-def quebrar_titulo(e):
-    nova = max(200, int(e.width / k) - 10)
-    if abs(nova - largura_titulo[0]) > 8:
-        largura_titulo[0] = nova
-        titulo_video.configure(wraplength=nova)
-
-titulo_video.bind("<Configure>", quebrar_titulo)
+# quebra fixa do titulo. Nao recalcular em <Configure>: isso congela o programa
+titulo_video.configure(wraplength=270)
 detalhe = ctk.CTkLabel(esquerda, text="", font=F, text_color=SUAVE, anchor="w")
 detalhe.pack(fill="x", padx=18)
 lista_videos = ctk.CTkFrame(esquerda, fg_color=CAMPO, corner_radius=12)
@@ -447,7 +440,8 @@ def mostrar_previa(info, situacao="", cor=None):
     dados = info or {}
     capa_original = dados.get("capa")
     desenhar_capa()
-    titulo_video.configure(text=dados.get("titulo", "")[:90])
+    nome = dados.get("titulo", "")
+    titulo_video.configure(text=nome if len(nome) <= 60 else nome[:59] + "\u2026")
     itens = dados.get("itens")
     lista_videos.pack_forget()
     quadro.configure(height=int(150 * k))
