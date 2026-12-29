@@ -1,4 +1,5 @@
 import atexit, time
+import faulthandler, gc, traceback
 import html, json, os, queue, re, shutil, subprocess, sys, tempfile, threading
 import tkinter as tk
 from tkinter import filedialog
@@ -33,6 +34,19 @@ if len(sys.argv) > 1 and sys.argv[1] == "--gallery":
 
 import yt_dlp
 import versao
+
+PASTA_APP = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ZCREATOOLS")
+os.makedirs(PASTA_APP, exist_ok=True)
+ARQUIVO_ERRO = os.path.join(PASTA_APP, "erro.log")
+try:
+    registro = open(ARQUIVO_ERRO, "a", encoding="utf-8")
+    faulthandler.enable(registro)
+except OSError:
+    registro = sys.stderr
+
+def anotar_erro(*erro):
+    traceback.print_exception(*(erro or sys.exc_info()), file=registro)
+    registro.flush()
 
 FORMATOS = {"Video": ["MP4", "MKV", "WEBM"],
             "Musica": ["MP3", "M4A", "WAV"],
@@ -272,10 +286,25 @@ quadro = tk.Canvas(esquerda, bg=CAMPO, highlightthickness=0, width=10, height=in
 quadro.pack(fill="both", expand=True, padx=16, pady=(16, 8))
 titulo_video = ctk.CTkLabel(esquerda, text="", font=FB, text_color=TEXTO, justify="left", anchor="w")
 titulo_video.pack(fill="x", padx=18)
-titulo_video.bind("<Configure>", lambda e: titulo_video.configure(wraplength=max(200, int(e.width / k) - 10)))
+largura_titulo = [0]
+
+def quebrar_titulo(e):
+    nova = max(200, int(e.width / k) - 10)
+    if abs(nova - largura_titulo[0]) > 8:
+        largura_titulo[0] = nova
+        titulo_video.configure(wraplength=nova)
+
+titulo_video.bind("<Configure>", quebrar_titulo)
 detalhe = ctk.CTkLabel(esquerda, text="", font=F, text_color=SUAVE, anchor="w")
 detalhe.pack(fill="x", padx=18)
-lista_videos = ctk.CTkScrollableFrame(esquerda, fg_color=CAMPO, corner_radius=12, height=60)
+lista_videos = ctk.CTkFrame(esquerda, fg_color=CAMPO, corner_radius=12)
+caixa_lista = tk.Listbox(lista_videos, selectmode="multiple", bg=CAMPO, fg=TEXTO, selectbackground=ROXO,
+                         selectforeground=TEXTO, bd=0, highlightthickness=0, activestyle="none",
+                         exportselection=False, height=3, font=(FONTE, 10))
+rolagem = ctk.CTkScrollbar(lista_videos, command=caixa_lista.yview)
+caixa_lista.configure(yscrollcommand=rolagem.set)
+rolagem.pack(side="right", fill="y", padx=(0, 4), pady=6)
+caixa_lista.pack(side="left", fill="both", expand=True, padx=8, pady=8)
 botao_assistir = ctk.CTkButton(esquerda, text="\u25B6  Assistir e cortar", height=34, corner_radius=12, font=F,
                                fg_color=BOTAO2, hover_color=HOVER, state="disabled", command=lambda: abrir_editor())
 estado = ctk.CTkLabel(esquerda, text="", font=F, height=34, corner_radius=12, fg_color=CAMPO, text_color=SUAVE)
@@ -423,17 +452,13 @@ def mostrar_previa(info, situacao="", cor=None):
     lista_videos.pack_forget()
     quadro.configure(height=int(150 * k))
     quadro.pack_configure(expand=True, fill="both")
-    for w in lista_videos.winfo_children():
-        w.destroy()
+    caixa_lista.delete(0, "end")
     marcados.clear()
     if itens:
-        detalhe.configure(text=f"Playlist com {len(itens)} videos (desmarque o que nao quiser)")
-        for item in itens:
-            caixa = ctk.CTkCheckBox(lista_videos, text=f"{item[0]}. {item[1][:60]}", font=F, text_color=TEXTO,
-                                    checkbox_width=16, checkbox_height=16, corner_radius=4, fg_color=ROXO)
-            caixa.select()
-            caixa.pack(anchor="w", pady=2)
-            marcados.append((caixa, item))
+        detalhe.configure(text=f"Playlist com {len(itens)} videos (clique para desmarcar)")
+        marcados.extend(itens)
+        caixa_lista.insert("end", *[f"{item[0]}. {item[1]}" for item in itens])
+        caixa_lista.selection_set(0, "end")
         quadro.configure(height=int(90 * k))
         quadro.pack_configure(expand=False, fill="x")
         lista_videos.pack(fill="both", expand=True, padx=16, pady=(6, 0))
@@ -463,7 +488,8 @@ def carregar_previa(numero, link, firefox_):
     try:
         spotify = "spotify.com" in link
         alvo = busca_spotify(link) if spotify else link
-        opts = {"noplaylist": False, "extract_flat": "in_playlist", "playlistend": 200, "logger": Logger()}
+        mix = bool(re.search(r"[?&]v=|youtu\.be/", link) and re.search(r"[?&]list=RD", link))
+        opts = {"noplaylist": mix, "extract_flat": "in_playlist", "playlistend": 200, "logger": Logger()}
         if firefox_:
             opts["cookiesfrombrowser"] = ("firefox",)
         with yt_dlp.YoutubeDL(opts) as y:
@@ -475,7 +501,10 @@ def carregar_previa(numero, link, firefox_):
                     info = y.extract_info(info["url"], download=False)
                 entradas = None
         dados = {"titulo": info.get("title") or "Sem titulo", "duracao": info.get("duration") or 0,
-                 "url": info.get("webpage_url") if spotify else link}
+                 "url": info.get("webpage_url") if (spotify or mix) else link,
+                 "ao_vivo": bool(info.get("is_live"))}
+        if dados["ao_vivo"]:
+            dados["duracao"] = 0
         capa = miniatura_de(info)
         if entradas:
             dados["duracao"] = 0
@@ -483,7 +512,7 @@ def carregar_previa(numero, link, firefox_):
                                e.get("url") if e.get("_type") in ("url", "url_transparent") else None)
                               for n, e in enumerate(entradas, 1) if e]
             capa = capa or miniatura_de(entradas[0])
-        elif not dados["duracao"] and info.get("url"):
+        elif not dados["duracao"] and not dados["ao_vivo"] and info.get("url"):
             r = subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-i", info["url"]], capture_output=True,
                                text=True, errors="ignore", timeout=60, creationflags=NOWIN)
             t = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
@@ -535,9 +564,14 @@ def video_pronto(numero, caminho):
 def baixar_previa(numero, link, firefox_):
     """Baixa uma copia leve (480p) so para assistir antes."""
     try:
+        def cancelar_antiga(_):
+            if numero != pedido:
+                raise yt_dlp.utils.DownloadCancelled()
+
         opts = {"noplaylist": True, "playlist_items": "1", "logger": Logger(),
+                "progress_hooks": [cancelar_antiga],
                 "outtmpl": os.path.join(PASTA_PREVIA, f"previa{numero}.%(ext)s"),
-                "format": "bv*+ba/b", "format_sort": ["res:480", "vcodec:h264", "acodec:aac"],
+                "format": "bv*+ba/b", "format_sort": ["res:360", "vcodec:h264", "acodec:aac"],
                 "ffmpeg_location": BASE if os.path.exists(os.path.join(BASE, "ffmpeg.exe")) else None}
         if firefox_:
             opts["cookiesfrombrowser"] = ("firefox",)
@@ -547,7 +581,8 @@ def baixar_previa(numero, link, firefox_):
                  if n.startswith(f"previa{numero}.") and not n.endswith((".part", ".ytdl"))]
         msgs.put(("video", (numero, os.path.join(PASTA_PREVIA, nomes[0]))))
     except Exception as e:
-        log(f"Erro na previa: {e}")
+        if numero == pedido:
+            log(f"Erro na previa: {e}")
         msgs.put(("video", (numero, "")))
 
 class Editor:
@@ -716,6 +751,15 @@ class Editor:
     def laco(self):
         if not self.aberto:
             return
+        try:
+            espera = self.passo_do_player()
+        except Exception:
+            anotar_erro()
+            espera = 200
+        if self.aberto:
+            self.j.after(espera, self.laco)
+
+    def passo_do_player(self):
         agora = time.time()
         if self.alvo is not None and agora - self.ultimo_seek > 0.12:
             destino, self.alvo, self.ultimo_seek = self.alvo, None, agora
@@ -744,7 +788,7 @@ class Editor:
                 self.pos = max(0.0, atual)
                 self.redesenhar()
         espera = int(val * 1000) if frame and isinstance(val, float) and val > 0 else 20
-        self.j.after(max(5, min(espera, 60)), self.laco)
+        return max(5, min(espera, 60))
 
     def desenhar_video(self):
         w, h = self.tela.winfo_width(), self.tela.winfo_height()
@@ -799,12 +843,14 @@ def iniciar():
     elif info_atual is None:
         log("Aguarde o link terminar de carregar.")
     elif info_atual.get("itens"):
-        itens = [item for caixa, item in marcados if caixa.get()]
+        itens = [marcados[i] for i in caixa_lista.curselection()]
         if not itens:
             log("Marque pelo menos um video da lista.")
             return
         botao.configure(state="disabled")
         threading.Thread(target=baixar_lista, daemon=True, args=(itens,) + dados).start()
+    elif info_atual.get("ao_vivo"):
+        log("Videos ao vivo nao sao suportados. Espere a transmissao terminar.")
     elif info_atual.get("duracao"):
         abrir_editor()
     else:
@@ -822,7 +868,16 @@ url.trace_add("write", link_mudou)
 firefox.trace_add("write", link_mudou)
 mostrar_previa(None, "Cole um link para comecar")
 
-def ler():
+gc.disable()
+
+def limpar_memoria():
+    gc.collect()
+    root.after(5000, limpar_memoria)
+
+root.report_callback_exception = anotar_erro
+limpar_memoria()
+
+def tratar_mensagens():
     while not msgs.empty():
         k, v = msgs.get()
         if k == "log":
@@ -843,10 +898,18 @@ def ler():
             subprocess.Popen([v, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
                              env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
             root.destroy()
-            return
+            return True
         else:
             botao.configure(state="normal")
             botao_upd.configure(state="normal")
-    root.after(100, ler)
+
+def ler():
+    fechou = False
+    try:
+        fechou = tratar_mensagens()
+    except Exception:
+        anotar_erro()
+    if not fechou:  # um erro nunca pode parar a leitura das mensagens
+        root.after(100, ler)
 ler()
 root.mainloop()
